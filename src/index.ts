@@ -4,6 +4,7 @@ import { extractWithGemini } from './lib/gemini';
 import { buildPlan } from './lib/planner';
 import { runTool, verifyResults } from './lib/tools';
 import { audit, getTask, updateTask } from './lib/db';
+import { DASHBOARD_HTML } from './dashboard';
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -185,9 +186,12 @@ export default {
         return json({ ok: true, connected: true, note: 'Gmail (drafts only) + Calendar connected. No password was ever requested or stored.' });
       }
 
-      // --- Static dashboard (Workers Static Assets) ---
+      // --- Static dashboard (Workers Static Assets when bound, else embedded copy) ---
       if (request.method === 'GET' && (path === '/' || !path.startsWith('/api/'))) {
-        return env.ASSETS.fetch(request);
+        if (env.ASSETS) {
+          try { return await env.ASSETS.fetch(request); } catch { /* fall through to embedded */ }
+        }
+        return new Response(DASHBOARD_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
       }
       return err('Not found', 404);
     } catch (e) {
