@@ -1,0 +1,29 @@
+# Inbox Sentinel — Cloudflare-only architecture
+# No VPS, no Docker, no local server, no SQLite file, no always-on process.
+# Workers + Static Assets + D1 + Secrets. Free-tier first.
+name = "inbox-sentinel"
+main = "src/index.ts"
+compatibility_date = "2026-11-27"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inbox-sentinel-db"
+database_id = "REPLACE_WITH_D1_ID_AFTER_CREATE"
+migrations_dir = "migrations"
+
+# Secrets (never commit values; set with `wrangler secret put`):
+#   GEMINI_API_KEY
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET  (OAuth, Phase 8 — values in Secrets, refresh tokens in D1 encrypted-at-rest by Cloudflare)
+# Cloudflare Access protects the dashboard in production (set in dashboard, not in code).
+#
+# Deploy:
+#   npx wrangler d1 create inbox-sentinel-db
+#   # paste the returned database_id above, then:
+#   npx wrangler d1 migrations apply inbox-sentinel-db --remote
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler deploy
