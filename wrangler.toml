@@ -13,7 +13,7 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "inbox-sentinel-db"
-database_id = "REPLACE_WITH_D1_ID_AFTER_CREATE"
+database_id = "ddcb020b-bdce-4bf5-b80c-97e7142f4cfd"
 migrations_dir = "migrations"
 
 # Secrets (never commit values; set with `wrangler secret put`):
