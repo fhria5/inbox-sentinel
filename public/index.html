@@ -38,13 +38,25 @@ small{color:#666}
   <button id="ingest">Ingest</button>
   <pre id="ingestOut"></pre>
   <div id="flow" style="display:none">
-    <button id="extract">2. Extract (Gemini)</button>
+    <button id="agentRun">2. Agent Run (Fase 2: classify → extract → plan)</button>
+    <button id="extract">2a. Extract (Gemini, Fase 1)</button>
     <button id="plan">3. Plan</button>
     <button id="approve">4. Approve</button>
     <button id="execute">5. Execute (dry-run bila Google belum terhubung)</button>
     <button id="verify">6. Verify</button>
     <pre id="flowOut"></pre>
   </div>
+</div>
+
+<div class="card">
+  <h2>Agent Core (Fase 2)</h2>
+  <p><small>Classify → extract → plan. Tanpa side effect: tidak ada kalender/email yang dibuat di sini.</small></p>
+  <input id="agentTaskId" placeholder="Task ID (otomatis terisi setelah ingest)">
+  <button id="agentRun2">Jalankan Agent</button>
+  <button id="showTransitions">Lihat Transisi State</button>
+  <div id="agentSummary"></div>
+  <pre id="agentOut"></pre>
+  <pre id="transitionsOut"></pre>
 </div>
 
 <div class="card">
@@ -73,8 +85,24 @@ document.getElementById('ksOff').onclick = async () => { const r = await j('/api
 document.getElementById('ingest').onclick = async () => {
   const r = await j('/api/ingest', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({idempotency_key:'demo-'+Date.now(), subject: document.getElementById('subject').value, from: document.getElementById('from').value, body: document.getElementById('body').value})});
   document.getElementById('ingestOut').textContent = JSON.stringify(r.d, null, 2);
-  taskId = r.d.task?.id; if (taskId) document.getElementById('flow').style.display = 'block';
+  taskId = r.d.task?.id; if (taskId) { document.getElementById('flow').style.display = 'block'; document.getElementById('agentTaskId').value = taskId; }
   load();
+};
+async function agentRun(taskId) {
+  const r = await j(`/api/tasks/${taskId}/agent-run`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({})});
+  const d = r.d;
+  const sum = d.ok !== false && d.classification ? `<p><b>Status:</b> ${d.status} &nbsp; <b>Kategori:</b> ${d.classification.category} (${d.classification.confidence}) &nbsp; <b>Tanggal:</b> ${d.extraction?.date || '—'} ${d.extraction?.time || ''} &nbsp; <b>Durasi:</b> ${d.extraction?.duration_minutes ?? '—'} mnt &nbsp; <b>Sumber:</b> ${d.source || '—'}${d.deduplicated ? ' &nbsp; (hasil tersimpan, tidak diulang)' : ''}</p>` : '';
+  document.getElementById('agentSummary').innerHTML = sum;
+  document.getElementById('agentOut').textContent = 'agent-run (' + r.s + '):\n' + JSON.stringify(d, null, 2);
+  document.getElementById('flowOut').textContent = 'agent-run (' + r.s + '):\n' + JSON.stringify(d, null, 2);
+  load();
+}
+document.getElementById('agentRun').onclick = () => agentRun(taskId);
+document.getElementById('agentRun2').onclick = () => agentRun(document.getElementById('agentTaskId').value);
+document.getElementById('showTransitions').onclick = async () => {
+  const id = document.getElementById('agentTaskId').value;
+  const r = await j(`/api/tasks/${id}/transitions`);
+  document.getElementById('transitionsOut').textContent = 'transitions:\n' + JSON.stringify(r.d, null, 2);
 };
 const step = (id, path, method='POST', body) => document.getElementById(id).onclick = async () => {
   const r = await j(`/api/tasks/${taskId}/${path}`, {method, headers:{'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : undefined});

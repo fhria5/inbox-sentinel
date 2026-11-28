@@ -60,9 +60,16 @@ npx wrangler deploy                                             # Fase 7
 
 Buka dashboard → Ingest email tes → Extract → Plan → Approve → Execute → Verify. Tanpa Google terhubung, Execute berjalan dry-run dan Verify jujur melaporkan "belum terverifikasi".
 
+## Fase 2 — Agent Core (LIVE 28 Nov 2026)
+
+- **Modul**: `src/lib/agent/` — skema Zod, classifier (7 kategori), extractor (tanggal relatif dari timestamp email + `TIMEZONE=Asia/Makassar`), context manager (terbatas, maks 2000 karakter), planner terstruktur (deterministik, tervalidasi Zod), state machine, lapisan repository D1, adaptor Gemini v2 (JSON saja, 2 retry, timeout 10 dtk, cap 8192 karakter).
+- **State machine**: RECEIVED → CLASSIFYING → EXTRACTING → PLANNING → READY, plus NEEDS_CLARIFICATION (input ambigu) dan FAILED. Setiap transisi tersimpan di `task_transitions` (migrasi `0002_agent_core.sql`) dan diaudit. Task lama Fase 1 (extracted/planned, belum ada transisi) direset ke RECEIVED saat agent run pertama.
+- **Endpoint**: `POST /api/tasks/:id/agent-run` (classify → extract → plan; idempotent, `force:true` untuk ulangi), `GET /api/tasks/:id/transitions`. Agent run **tanpa side effect** — tidak pernah memanggil kalender/Gmail; planner hanya menghasilkan rencana.
+- **Tes**: 19/19 lolos (`npm test`) — 12 kasus penerimaan Fase 2 (meeting normal, deadline, tanggal relatif, tanggal ambigu, durasi hilang, prompt injection, JSON Gemini invalid, email duplikat, timeout Gemini, email kosong, email oversize, persistensi D1) + 7 tes Fase 1. E2E live terverifikasi di workers.dev.
+- **Batasan**: secret Gemini belum disetel — ekstraksi live berjalan mode fallback deterministik (tanggal tetap ter-resolve; klasifikasi/ekstraksi Gemini aktif begitu kunci disetel).
+
 ## Yang belum / butuh keputusan user
 
-- **D1 database_id + deploy ke akun Cloudflare**: butuh `wrangler login` / token Cloudflare di mesin ini, atau deploy dari dashboard. Belum di-deploy — kode + tes lokal sudah siap.
-- **Gemini API key**: belum disetel sebagai secret (pakai `wrangler secret put GEMINI_API_KEY`).
+- **Gemini API key**: belum disetel sebagai secret (pakai `wrangler secret put GEMINI_API_KEY` atau set via API). Sampai disetel, ekstraksi live mode fallback.
 - **Google OAuth client**: belum dibuat; butuh client ID/secret + redirect URI domain Worker.
 - **Cloudflare Access**: aktifkan di dashboard untuk proteksi dashboard produksi.

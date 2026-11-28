@@ -6,6 +6,7 @@ export interface Env {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_ACCESS_TOKEN?: string;
+  TIMEZONE?: string;
 }
 
 export type TaskStatus =

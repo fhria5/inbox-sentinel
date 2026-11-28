@@ -5,6 +5,14 @@ import { buildPlan } from './lib/planner';
 import { runTool, verifyResults } from './lib/tools';
 import { audit, getTask, updateTask } from './lib/db';
 import { DASHBOARD_HTML } from './dashboard';
+// Phase 2 — Agent Core (classify -> extract -> plan). No side effects:
+// agent-run never calls the tool executor, calendar, or Gmail.
+import { classifyEmail } from './lib/agent/classifier.js';
+import { extractTask } from './lib/agent/extractor.js';
+import { buildContext, getTimezone } from './lib/agent/context.js';
+import { buildStructuredPlan } from './lib/agent/planner.js';
+import { normalizeState, transition } from './lib/agent/stateMachine.js';
+import { getTaskById, listTransitions, updateTaskFields, updateTaskStatus } from './lib/agent/repository.js';
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -184,6 +192,72 @@ export default {
         }
         await audit(env, null, 'oauth', 'google_connected', { has_refresh_token: Boolean(tokens.refresh_token) });
         return json({ ok: true, connected: true, note: 'Gmail (drafts only) + Calendar connected. No password was ever requested or stored.' });
+      }
+
+      // --- Phase 2: agent run (classify -> extract -> plan, no side effects) ---
+      const agentMatch = path.match(/^\/api\/tasks\/([^/]+)\/agent-run$/);
+      if (agentMatch && request.method === 'POST') {
+        const id = agentMatch[1];
+        const task = await getTaskById(env, id);
+        if (!task) return err('task_not_found', 404);
+        if (await killSwitchOn(env)) return err('Kill switch is ON', 503);
+        let state = normalizeState(task.status);
+        const body = await request.json().catch(() => ({})) as { force?: boolean };
+        // Legacy Phase 1 tasks (status extracted/planned/awaiting_approval)
+        // never went through the Phase 2 state machine: if no transitions
+        // are recorded yet, reset them to RECEIVED (audited) and run.
+        if ((state === 'EXTRACTING' || state === 'PLANNING') && (await listTransitions(env, id)).length === 0) {
+          await updateTaskStatus(env, id, 'RECEIVED');
+          await audit(env, id, 'agent_run', `state:${state}->RECEIVED (legacy Phase 1 task, no transitions recorded)`, {});
+          state = 'RECEIVED';
+        }
+        const terminal = state === 'READY' || state === 'NEEDS_CLARIFICATION' || state === 'FAILED';
+        if (terminal && !body.force) {
+          return json({ ok: true, deduplicated: true, status: task.status, classification: task.classification_json ? JSON.parse(task.classification_json) : null, extraction: task.extraction_json ? JSON.parse(task.extraction_json) : null, plan: task.plan_json ? JSON.parse(task.plan_json) : null });
+        }
+        if (terminal && body.force) {
+          await updateTaskStatus(env, id, 'RECEIVED');
+          await audit(env, id, 'agent_rerun', 'state:terminal->RECEIVED (forced rerun)', {});
+        }
+        const fail = async (reason: string) => {
+          await transition(env, id, 'FAILED', reason);
+          return json({ ok: false, error: reason, status: 'FAILED' }, 500);
+        };
+        const timezone = getTimezone(env);
+        let t = await transition(env, id, 'CLASSIFYING', 'agent run started');
+        if (!t.ok) return fail(t.error || 'state_machine_error');
+        const context = await buildContext(env, task);
+        const classification = await classifyEmail(env, { subject: task.subject, sender: task.sender, body: task.body });
+        await updateTaskFields(env, id, { classification_json: JSON.stringify(classification), context_json: JSON.stringify(context) });
+        t = await transition(env, id, 'EXTRACTING', `classified:${classification.category}`);
+        if (!t.ok) return fail(t.error || 'state_machine_error');
+        const { extraction, source } = await extractTask(env, {
+          emailId: id, sender: task.sender, subject: task.subject, body: task.body,
+          receivedAtMs: task.created_at, timezone, classification,
+        });
+        await updateTaskFields(env, id, { extraction_json: JSON.stringify(extraction) });
+        if (extraction.needs_clarification) {
+          const plan = buildStructuredPlan(id, classification, extraction);
+          await updateTaskFields(env, id, { plan_json: JSON.stringify(plan) });
+          await transition(env, id, 'NEEDS_CLARIFICATION', extraction.ambiguity_flags.join('; ') || 'ambiguous input');
+          return json({ ok: true, status: 'NEEDS_CLARIFICATION', source, classification, extraction, plan, transitions: await listTransitions(env, id) });
+        }
+        t = await transition(env, id, 'PLANNING', 'extraction complete');
+        if (!t.ok) return fail(t.error || 'state_machine_error');
+        let plan;
+        try { plan = buildStructuredPlan(id, classification, extraction); } catch { return fail('plan_validation_failed'); }
+        await updateTaskFields(env, id, { plan_json: JSON.stringify(plan) });
+        t = await transition(env, id, 'READY', 'plan ready');
+        if (!t.ok) return fail(t.error || 'state_machine_error');
+        return json({ ok: true, status: 'READY', source, classification, extraction, plan, transitions: await listTransitions(env, id) });
+      }
+
+      // --- Phase 2: list persisted state transitions for a task ---
+      const trMatch = path.match(/^\/api\/tasks\/([^/]+)\/transitions$/);
+      if (trMatch && request.method === 'GET') {
+        const task = await getTaskById(env, trMatch[1]);
+        if (!task) return err('task_not_found', 404);
+        return json({ ok: true, task_id: task.id, status: task.status, transitions: await listTransitions(env, task.id) });
       }
 
       // --- Static dashboard (Workers Static Assets when bound, else embedded copy) ---
